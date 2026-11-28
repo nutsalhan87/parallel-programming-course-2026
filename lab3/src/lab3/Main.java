@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -20,9 +21,9 @@ import java.util.stream.Collectors;
 
 public class Main {
     private static Schedule schedule;
-
-    private static Map<Integer, SortedSet<Flight>> airportToFlights = new HashMap<>();
-    private static Map<FromTo, SortedSet<Flight>> fromToFlights = new HashMap<>();
+    private static final Comparator<Flight> flightsCmp = Comparator.comparingInt(Flight::dep).thenComparing(Flight::id);
+    private static final Map<Integer, List<Flight>> airportToFlights = new HashMap<>();
+    private static final Map<FromTo, List<Flight>> fromToFlights = new HashMap<>();
 
     private static record FromTo(Integer from, Integer to) {}
     private static record Flight(int id, int airlineId, int fromId, int toId, int dep, int arr, int price) {
@@ -74,19 +75,15 @@ public class Main {
         for (int flightId = 0; flightId < schedule.nFlights; ++flightId) {
             var flight = new Flight(flightId, schedule);
 
-            var flights = airportToFlights.computeIfAbsent(
-                flight.fromId(), 
-                f -> new TreeSet<>(Comparator.comparingInt(Flight::dep).thenComparing(Flight::id))
-            );
+            var flights = airportToFlights.computeIfAbsent(flight.fromId, f -> new ArrayList<>());
             flights.add(flight);
             
             var fromTo = new FromTo(flight.fromId, flight.toId);
-            var fromToFlightsSet = fromToFlights.computeIfAbsent(
-                fromTo,
-                f -> new TreeSet<>(Comparator.comparingInt(Flight::dep).thenComparing(Flight::id))
-            );
+            var fromToFlightsSet = fromToFlights.computeIfAbsent(fromTo, f-> new ArrayList<>());
             fromToFlightsSet.add(flight);
         }
+        airportToFlights.forEach((fromID, flights) -> flights.sort(flightsCmp));
+        fromToFlights.forEach((fromTo, flights) -> flights.sort(flightsCmp));
         var end = Instant.now();
         System.out.println("Index was built for " + (end.toEpochMilli() - start.toEpochMilli()) + " ms");
 
@@ -142,7 +139,6 @@ public class Main {
                 SortedSet<Route> boundedTop10;
                 AtomicInteger flightCounter;
                 BitSet visited;
-                AtomicInteger sumAcc;
                 Route worst;
 
                 public Context(int from, int to, int day) {
@@ -150,19 +146,33 @@ public class Main {
                     this.from = from; 
                     this.to = to;
                     this.day = day;
-                    this.boundedTop10 = boundedTop10Set(); 
+                    this.boundedTop10 = new TreeSet<>(); 
                     this.flightCounter = new AtomicInteger(0);
                     this.visited = new BitSet(schedule.nAirports);
-                    this.sumAcc = new AtomicInteger(0);
                     this.worst = null;
                 }
             }
 
-            private void top10Inner(Context ctx) {
+            private static <T> int lowerBound(List<T> collection, T bound, Comparator<T> cmp) {
+                var res = Collections.binarySearch(collection, bound, cmp);
+                if (res < 0) {
+                    res = -res - 1;
+                } else {
+                    while (res > 0 && collection.get(res - 1) == bound) {
+                        res--;
+                    }
+                }
+                return res;
+            }
+
+            private void top10Inner(Context ctx, int sum) {
                 if (!ctx.flights.isEmpty() && ctx.flights.getLast().toId() == ctx.to) {
-                    if (ctx.boundedTop10.size() < 10 || (ctx.worst != null && ctx.worst.compareTo(ctx.flights, ctx.sumAcc.get()) > 0)) {
-                        var route = Route.from(ctx.flights, ctx.sumAcc.get());
+                    if (ctx.boundedTop10.size() < 10 || (ctx.worst != null && ctx.worst.compareTo(ctx.flights, sum) > 0)) {
+                        var route = Route.from(ctx.flights, sum);
                         ctx.boundedTop10.add(route);
+                        if (ctx.boundedTop10.size() > 10) {
+                            ctx.boundedTop10.removeLast();
+                        }
                         ctx.worst = ctx.boundedTop10.last();
                     }
                     ctx.flightCounter.incrementAndGet();
@@ -189,7 +199,7 @@ public class Main {
                 var startDummy = new Flight(Integer.MIN_VALUE, 0, 0, 0, depLeftBound, 0, 0);
                 var endDummy = new Flight(Integer.MIN_VALUE, 0, 0, 0, depRightBound, 0, 0);
 
-                SortedSet<Flight> fromFlights;
+                List<Flight> fromFlights;
                 if (ctx.flights.size() == 2) {
                     var fromTo = new FromTo(airportId, ctx.to);
                     fromFlights = fromToFlights.get(fromTo);
@@ -200,14 +210,30 @@ public class Main {
                     return;
                 }
                 
-                for (var flight : fromFlights.subSet(startDummy, endDummy)) {
-                    ctx.flights.addLast(flight);
-                    ctx.visited.set(airportId);
-                    ctx.sumAcc.addAndGet(flight.price);
-                    top10Inner(ctx);
-                    ctx.flights.removeLast();
-                    ctx.visited.clear(airportId);
-                    ctx.sumAcc.addAndGet(-flight.price);
+                var l = lowerBound(fromFlights, startDummy, flightsCmp);
+                var r = lowerBound(fromFlights, endDummy, flightsCmp);
+                if (ctx.flights.size() == 2) {
+                    ctx.flightCounter.addAndGet(r - l);
+                    for (int i = l; i < r; ++i) {
+                        var flight3 = fromFlights.get(i);
+                        if (ctx.worst == null || sum + flight3.price <= ctx.worst.sum) {
+                            var route = Route.from(ctx.flights, flight3, sum);
+                            ctx.boundedTop10.add(route);
+                            if (ctx.boundedTop10.size() > 10) {
+                                ctx.boundedTop10.removeLast();
+                            }
+                            ctx.worst = ctx.boundedTop10.last();
+                        }
+                    }
+                } else {
+                    for (int i = l; i < r; ++i) {
+                        var flight = fromFlights.get(i);
+                        ctx.flights.addLast(flight);
+                        ctx.visited.set(airportId);
+                        top10Inner(ctx, sum + flight.price);
+                        ctx.flights.removeLast();
+                        ctx.visited.clear(airportId);
+                    }
                 }
             } 
 
@@ -216,7 +242,7 @@ public class Main {
                 var toId = schedule.airportId(to);
                 var ctx = new Context(fromId, toId, day);
                 var start = Instant.now();
-                top10Inner(ctx);
+                top10Inner(ctx, 0);
                 var end = Instant.now();
                 var top10 = ctx.boundedTop10.stream().map(Route::getFlights).toList();
                 return new Top10Result(top10, from, to, day, ctx.flightCounter.get(), end.toEpochMilli() - start.toEpochMilli());
@@ -230,22 +256,6 @@ public class Main {
         }
 
         public static record Top10Result(List<Flight[]> top10, String from, String to, int day, long count, long ms) {}
-
-        private static SortedSet<Route> boundedTop10Set() {
-            return new TreeSet<>() {
-                @Override
-                public boolean add(Route route) {
-                    super.add(route);
-                    if (this.size() > 10) {
-                        var removed = this.removeLast();
-                        if (removed == route) {
-                            return false;
-                        }
-                    }
-                    return true;
-                };
-            };
-        }
 
         public static record Route(Flight flight1, Flight flight2, Flight flight3, int sum, int speed, long id12, int id3) implements Comparable<Route> {
             public static Route from(List<Flight> flights, int sum) {
@@ -262,6 +272,14 @@ public class Main {
                 } catch (IndexOutOfBoundsException e) { }
                 long id12 = (id1 << 32) | id2;
                 return new Route(flight1, flight2, flight3, sum, speed, id12, id3);
+            }
+
+            public static Route from(List<Flight> flights, Flight flight3, int sum) {
+                var flight1 = flights.get(0);
+                var flight2 = flights.get(1);
+                var speed = flight3.arr() - flight1.dep();
+                long id1 = flight1.id, id2 = flight2.id;
+                return new Route(flight1, flight2, flight3, sum + flight3.price, speed, (id1 << 32) | id2, flight3.id);
             }
 
             public Flight[] getFlights() {
