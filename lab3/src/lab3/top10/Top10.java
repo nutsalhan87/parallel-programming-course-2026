@@ -6,7 +6,7 @@ import java.util.List;
 
 import lab3.Main.Flight;
 
-public sealed interface Top10 permits Baseline, ForkJoin {
+public sealed interface Top10 extends AutoCloseable permits Baseline, ForkJoin, Parallel {
     Top10Result top10(int from, int to, int day);
 
     public static record Top10Result(List<Flight[]> top10, int from, int to, int day, long count, long ms) {}

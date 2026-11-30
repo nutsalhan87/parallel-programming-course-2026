@@ -19,11 +19,12 @@ import static lab3.Main.flightsCmp;
 import static lab3.top10.Top10.lowerBound;
 
 public final class ForkJoin implements Top10 {
+    private ForkJoinPool forkJoinPool = new ForkJoinPool();
+
     private static class Context {
         int from;
         int to;
         int day;
-        ForkJoinPool forkJoinPool = new ForkJoinPool();
         BoundedTop10Set boundedTop10 = new BoundedTop10Set();
         AtomicInteger flightCounter = new AtomicInteger(0);
 
@@ -199,10 +200,14 @@ public final class ForkJoin implements Top10 {
     public Top10Result top10(int from, int to, int day) {
         var ctx = new Context(from, to, day);
         var start = Instant.now();
-        ctx.forkJoinPool.invoke(ForkJoinTask.adapt(() -> step1(ctx)));
+        forkJoinPool.invoke(ForkJoinTask.adapt(() -> step1(ctx)));
         var end = Instant.now();
-        ctx.forkJoinPool.close();
         var top10 = ctx.boundedTop10.top10Snapshot();
         return new Top10Result(top10, from, to, day, ctx.flightCounter.get(), end.toEpochMilli() - start.toEpochMilli());
+    }
+
+    @Override
+    public void close() throws Exception {
+        this.forkJoinPool.close();
     }
 }

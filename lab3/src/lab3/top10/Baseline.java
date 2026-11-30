@@ -121,6 +121,9 @@ public final class Baseline implements Top10 {
         var top10 = ctx.boundedTop10.stream().map(Route::getFlights).toList();
         return new Top10Result(top10, from, to, day, ctx.flightCounter.get(), end.toEpochMilli() - start.toEpochMilli());
     }
+
+    @Override
+    public void close() throws Exception { }
 }
 
 

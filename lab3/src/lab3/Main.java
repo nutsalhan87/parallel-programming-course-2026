@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 
 import lab3.top10.Baseline;
 import lab3.top10.ForkJoin;
+import lab3.top10.Parallel;
 
 public class Main {
     public static Schedule schedule;
@@ -59,7 +60,7 @@ public class Main {
         return Optional.of(parsed);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         var queries = argParse("--queries", 1, args)
             .map(List::getFirst)
             .orElse("./data/queries.txt");
@@ -69,6 +70,8 @@ public class Main {
                 switch (m) {
                     case "forkjoin":
                         return new ForkJoin();
+                    case "parallel":
+                        return new Parallel();
                     case "baseline":
                     default:
                         return new Baseline();
@@ -127,6 +130,8 @@ public class Main {
         } catch (IOException e) {
             System.err.println("Error opening queries file: " + e);
             System.exit(2);
+        } finally {
+            method.close();
         }
     }
 }
