@@ -21,30 +21,31 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 public final class Parallel implements Top10 {
-    private static final int WORKERS = Runtime.getRuntime().availableProcessors();
-
-    private ExecutorService executorService = Executors.newFixedThreadPool(WORKERS);
+    private int workers;
+    private ExecutorService executorService;
 
     private static class Context {
         int from;
         int to;
         int day;
-        BoundedTop10Set boundedTop10 = new BoundedTop10Set();
+        BoundedTop10Set boundedTop10;
         AtomicInteger flightCounter = new AtomicInteger(0);
 
-        public Context(int from, int to, int day) {
+        public Context(int from, int to, int day, int workers) {
             this.from = from; 
             this.to = to;
             this.day = day;
+            this.boundedTop10 = new BoundedTop10Set(workers);
         }
     }
 
     private static class BoundedTop10Set {
-        private List<SortedSet<Route>> tops = Collections.synchronizedList(new ArrayList<>(WORKERS));
+        private List<SortedSet<Route>> tops;
         private ThreadLocal<SortedSet<Route>> localTop10;
         private ThreadLocal<Route> localWorst = new ThreadLocal<>();
         
-        public BoundedTop10Set() {
+        public BoundedTop10Set(int workers) {
+            this.tops = Collections.synchronizedList(new ArrayList<>(workers));
             this.localTop10 = ThreadLocal.withInitial(() -> {
                 var top10 = new TreeSet<Route>();
                 tops.add(top10);
@@ -79,6 +80,11 @@ public final class Parallel implements Top10 {
         }
     }
 
+    public Parallel(int workers) {
+        this.workers = workers;
+        this.executorService = Executors.newFixedThreadPool(workers);
+    }
+
     private void step3(Context ctx, Flight flight1, Flight flight2) {
         var airportId = flight2.toId();
 
@@ -105,7 +111,6 @@ public final class Parallel implements Top10 {
             }
         }
     }
-
 
     private void step2(Context ctx, Flight flight1) {
         var airportId = flight1.toId();
@@ -151,7 +156,7 @@ public final class Parallel implements Top10 {
 
         var l = lowerBound(fromFlights, startDummy, flightsCmp);
         var r = lowerBound(fromFlights, endDummy, flightsCmp);
-        for (int i = l + selfIdx; i < r; i += WORKERS) {
+        for (int i = l + selfIdx; i < r; i += workers) {
             var flight1 = fromFlights.get(i);
             if (flight1.toId() == ctx.to) {
                 ctx.boundedTop10.add(List.of(flight1), flight1.price());
@@ -164,9 +169,9 @@ public final class Parallel implements Top10 {
 
     @Override
     public Top10Result top10(int from, int to, int day) {
-        var ctx = new Context(from, to, day);
+        var ctx = new Context(from, to, day, this.workers);
         var start = Instant.now();
-        IntStream.range(0, WORKERS).mapToObj(idx -> {
+        IntStream.range(0, workers).mapToObj(idx -> {
             return executorService.submit(() -> top10Inner(ctx, idx));
         }).parallel().forEach(f -> {
             try {

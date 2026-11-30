@@ -19,34 +19,39 @@ import static lab3.Main.flightsCmp;
 import static lab3.top10.Top10.lowerBound;
 
 public final class ForkJoin implements Top10 {
-    private ForkJoinPool forkJoinPool = new ForkJoinPool();
+    private ForkJoinPool forkJoinPool;
+    private int workers;
+    private int step1GroupSize;
+    private int step2GroupSize;
+    private int step3GroupSize;
 
     private static class Context {
         int from;
         int to;
         int day;
-        BoundedTop10Set boundedTop10 = new BoundedTop10Set();
+        BoundedTop10Set boundedTop10;
         AtomicInteger flightCounter = new AtomicInteger(0);
 
-        public Context(int from, int to, int day) {
+        public Context(int from, int to, int day, int workers) {
             this.from = from; 
             this.to = to;
             this.day = day;
+            this.boundedTop10 = new BoundedTop10Set(workers);
         }
     }
 
     private static class BoundedTop10Set {
-        private List<SortedSet<Route>> tops = Collections.synchronizedList(new ArrayList<>(Runtime.getRuntime().availableProcessors()));
+        private List<SortedSet<Route>> tops = Collections.synchronizedList(new ArrayList<>());
         private ThreadLocal<SortedSet<Route>> localTop10;
         private ThreadLocal<Route> localWorst = new ThreadLocal<>();
         
-        public BoundedTop10Set() {
+        public BoundedTop10Set(int workers) {
+            this.tops = Collections.synchronizedList(new ArrayList<>(workers));
             this.localTop10 = ThreadLocal.withInitial(() -> {
                 var top10 = new TreeSet<Route>();
                 tops.add(top10);
                 return top10;
             });
-
         }
 
         public void add(List<Flight> flights, int sum) {
@@ -75,8 +80,16 @@ public final class ForkJoin implements Top10 {
         }
     }
 
+    public ForkJoin(int workers, int step1GroupSize, int step2GroupSize, int step3GroupSize) {
+        this.forkJoinPool = new ForkJoinPool(workers);
+        this.workers = workers;
+        this.step1GroupSize = step1GroupSize;
+        this.step2GroupSize = step2GroupSize;
+        this.step3GroupSize = step3GroupSize;
+    }
+
     private void forkingStep3(Context ctx, Flight flight1, Flight flight2, List<Flight> fromFlights, int l, int r) {
-        if (r - l < 10000) {
+        if (r - l < this.step3GroupSize) {
             var worst = ctx.boundedTop10.getWorst(); 
             for (int i = l; i < r; ++i) {
                 var flight3 = fromFlights.get(i);
@@ -116,7 +129,7 @@ public final class ForkJoin implements Top10 {
     }
 
     private void forkingStep2(Context ctx, Flight flight1, List<Flight> fromFlights, int l, int r) {
-        if (r - l < 100) {
+        if (r - l < this.step2GroupSize) {
             for (int i = l; i < r; ++i) {
                 var flight2 = fromFlights.get(i);
                 if (flight1.fromId() == flight2.toId()) {
@@ -158,7 +171,7 @@ public final class ForkJoin implements Top10 {
     }
 
     private void forkingStep1(Context ctx, List<Flight> fromFlights, int l, int r) {
-        if (r - l < 10) {
+        if (r - l < this.step1GroupSize) {
             for (int i = l; i < r; ++i) {
                 var flight1 = fromFlights.get(i);
                 if (flight1.toId() == ctx.to) {
@@ -198,9 +211,9 @@ public final class ForkJoin implements Top10 {
 
     @Override
     public Top10Result top10(int from, int to, int day) {
-        var ctx = new Context(from, to, day);
+        var ctx = new Context(from, to, day, this.workers);
         var start = Instant.now();
-        forkJoinPool.invoke(ForkJoinTask.adapt(() -> step1(ctx)));
+        this.forkJoinPool.invoke(ForkJoinTask.adapt(() -> step1(ctx)));
         var end = Instant.now();
         var top10 = ctx.boundedTop10.top10Snapshot();
         return new Top10Result(top10, from, to, day, ctx.flightCounter.get(), end.toEpochMilli() - start.toEpochMilli());

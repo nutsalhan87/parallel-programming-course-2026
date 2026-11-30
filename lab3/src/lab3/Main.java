@@ -20,6 +20,7 @@ import lab3.top10.ForkJoin;
 import lab3.top10.Parallel;
 
 public class Main {
+    public static final int WORKERS = Runtime.getRuntime().availableProcessors();
     public static Schedule schedule;
     public static final Comparator<Flight> flightsCmp = Comparator.comparingInt(Flight::dep).thenComparing(Flight::id);
     public static final Map<Integer, List<Flight>> airportToFlights = new HashMap<>();
@@ -64,14 +65,30 @@ public class Main {
         var queries = argParse("--queries", 1, args)
             .map(List::getFirst)
             .orElse("./data/queries.txt");
+        var workers = argParse("--workers", 1, args)
+            .map(List::getFirst)
+            .map(Integer::parseUnsignedInt)
+            .orElse(Runtime.getRuntime().availableProcessors());
+        var step1GroupSize = argParse("--s1", 1, args)
+            .map(List::getFirst)
+            .map(Integer::parseUnsignedInt)
+            .orElse(10);
+        var step2GroupSize = argParse("--s2", 1, args)
+            .map(List::getFirst)
+            .map(Integer::parseUnsignedInt)
+            .orElse(100);
+        var step3GroupSize = argParse("--s3", 1, args)
+            .map(List::getFirst)
+            .map(Integer::parseUnsignedInt)
+            .orElse(10000);
         var method = argParse("--method", 1, args)
             .map(List::getFirst)
             .map(m -> {
                 switch (m) {
                     case "forkjoin":
-                        return new ForkJoin();
+                        return new ForkJoin(workers, step1GroupSize, step2GroupSize, step3GroupSize);
                     case "parallel":
-                        return new Parallel();
+                        return new Parallel(workers);
                     case "baseline":
                     default:
                         return new Baseline();
