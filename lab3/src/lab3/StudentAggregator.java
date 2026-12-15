@@ -12,7 +12,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import lab3.Answer.RouteResult;
@@ -24,14 +23,13 @@ public class StudentAggregator implements Aggregator {
     private static final long TIMEOUT_THRESHOLD_NS = Duration.ofMillis(TIMEOUT_THRESHOLD_MS).toNanos();
 
     private final Kit kit;
-    private final ExecutorService ioExecutor;
-    private final ExecutorService processExecutor;
+    private final ExecutorService executor;
 
     public StudentAggregator(Kit kit) { 
         this.kit = kit;
 
         var poolSizeStr = kit.options().getOrDefault("pool", "100");
-        int poolSize = -1, ioPoolSize, processPoolSize;
+        int poolSize = 1;
         try {
             poolSize = Integer.parseInt(poolSizeStr);
             if (poolSize < 2) throw new NumberFormatException();
@@ -39,37 +37,26 @@ public class StudentAggregator implements Aggregator {
             System.err.println("Option 'pool' must be integer value greater than 1");
             System.exit(1);
         };
-        if (poolSize % 2 == 0) {
-            ioPoolSize = poolSize / 2;
-            processPoolSize = poolSize / 2;
-        } else {
-            ioPoolSize = poolSize / 2;
-            processPoolSize = poolSize / 2 + 1;
-        }
 
-        Function<Integer, ExecutorService> selectExecutor = (exPoolSize) -> { 
-            switch (kit.options().getOrDefault("threads_type", "virtual")) {
-                case "virtual":
-                    return Executors.newVirtualThreadPerTaskExecutor();
-                case "platform":
-                    return Executors.newFixedThreadPool(exPoolSize);
-                default:
-                    throw new RuntimeException("Option 'threads_type' must be \"virtual\" or \"platform\"");
-            }
+        executor = switch (kit.options().getOrDefault("threads_type", "virtual")) {
+            case "virtual":
+                yield Executors.newVirtualThreadPerTaskExecutor();
+            case "platform":
+                yield Executors.newFixedThreadPool(poolSize);
+            default:
+                throw new RuntimeException("Option 'threads_type' must be \"virtual\" or \"platform\"");
         };
-        ioExecutor = selectExecutor.apply(ioPoolSize);
-        processExecutor = selectExecutor.apply(processPoolSize);
     }
 
     @Override public CompletableFuture<Answer> search(Search s) {
-        return CompletableFuture.supplyAsync(() -> searchImpl(s), processExecutor);
+        return CompletableFuture.supplyAsync(() -> searchImpl(s), executor);
     }
 
     private Answer searchImpl(Search s) {
         var cachedResults = new ConcurrentHashMap<PriceKey, Future<PriceResult>>();
         s.routes()
             .forEach(r -> r.flights().forEach(f -> {
-                cachedResults.computeIfAbsent(f.priceKey(), priceKey -> ioExecutor.submit(() -> {
+                cachedResults.computeIfAbsent(f.priceKey(), priceKey -> executor.submit(() -> {
                     PriceResult priceResult;
                     do {
                         priceResult = kit.client().get(priceKey, 
@@ -80,18 +67,10 @@ public class StudentAggregator implements Aggregator {
                 }));
             }));
 
+        
         var routeResults = s.routes()
             .stream()
-            .map(r -> processExecutor.submit(() -> findPrices(r, s, cachedResults)))
-            .map(t -> {
-                try {
-                    return t.get();
-                } catch (InterruptedException | ExecutionException e) {
-                    e.printStackTrace();
-                    System.exit(1); // TODO: штатно ли такое поведение?
-                    return RouteResult.UNPRICED; // unreachable
-                }
-            })
+            .map(r -> findPrices(r, s, cachedResults))
             .toList();
 
         return Answer.of(s, routeResults);
