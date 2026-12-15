@@ -2,14 +2,15 @@ package lab3;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
@@ -24,9 +25,19 @@ public class StudentAggregator implements Aggregator {
 
     private final Kit kit;
     private final ExecutorService executor;
+    private final HashMap<String, Semaphore> airlineSemaphores;
 
     public StudentAggregator(Kit kit) { 
         this.kit = kit;
+        this.airlineSemaphores = kit.limits()
+            .entrySet()
+            .stream()
+            .collect(Collectors.toMap(
+                kv -> kv.getKey(),
+                kv -> new Semaphore(kv.getValue()),
+                (a1, a2) -> a2,
+                HashMap::new
+            ));
 
         var poolSizeStr = kit.options().getOrDefault("pool", "100");
         int poolSize = 1;
@@ -38,7 +49,7 @@ public class StudentAggregator implements Aggregator {
             System.exit(1);
         };
 
-        executor = switch (kit.options().getOrDefault("threads_type", "virtual")) {
+        this.executor = switch (kit.options().getOrDefault("threads_type", "virtual")) {
             case "virtual":
                 yield Executors.newVirtualThreadPerTaskExecutor();
             case "platform":
@@ -53,21 +64,28 @@ public class StudentAggregator implements Aggregator {
     }
 
     private Answer searchImpl(Search s) {
-        var cachedResults = new ConcurrentHashMap<PriceKey, Future<PriceResult>>();
+        var cachedResults = new HashMap<PriceKey, Future<PriceResult>>();
         s.routes()
             .forEach(r -> r.flights().forEach(f -> {
                 cachedResults.computeIfAbsent(f.priceKey(), priceKey -> executor.submit(() -> {
+                    var airlineSemaphore = airlineSemaphores.get(f.airline());
                     PriceResult priceResult;
                     do {
-                        priceResult = kit.client().get(priceKey, 
-                            s.id(), 
-                            s.remaining().minusMillis(TIMEOUT_THRESHOLD_MS));
+                        if (!airlineSemaphore.tryAcquire(s.remainingNanos() - TIMEOUT_THRESHOLD_NS, TimeUnit.NANOSECONDS)) {
+                            return PriceResult.TIMEOUT;
+                        }
+                        try {
+                            priceResult = kit.client().get(priceKey, 
+                                s.id(), 
+                                s.remaining().minusMillis(TIMEOUT_THRESHOLD_MS));
+                        } finally {
+                            airlineSemaphore.release();
+                        }
                     } while (priceResult.kind() == PriceResult.Kind.ERR);
                     return priceResult; 
                 }));
             }));
 
-        
         var routeResults = s.routes()
             .stream()
             .map(r -> findPrices(r, s, cachedResults))
